@@ -59,6 +59,7 @@ import (
 	"github.com/upbound/provider-gcp/v3/config/namespaced/tags"
 	"github.com/upbound/provider-gcp/v3/config/namespaced/vertexai"
 	"github.com/upbound/provider-gcp/v3/config/namespaced/vpcaccess"
+	"github.com/upbound/provider-gcp/v3/config/namespaced/workloadidentity"
 )
 
 func init() {
@@ -112,6 +113,7 @@ func init() {
 	ProviderConfiguration.AddConfig(vertexai.Configure)
 	ProviderConfiguration.AddConfig(tags.Configure)
 	ProviderConfiguration.AddConfig(vpcaccess.Configure)
+	ProviderConfiguration.AddConfig(workloadidentity.Configure)
 	ProviderConfiguration.AddConfig(healthcare.Configure)
 	ProviderConfiguration.AddConfig(gkehub.Configure)
 	ProviderConfiguration.AddConfig(modelarmor.Configure)
