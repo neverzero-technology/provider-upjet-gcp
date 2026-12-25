@@ -38,7 +38,13 @@ func Configure(p *config.Provider) {
 		r.Version = "v1beta2"
 		r.PreviousVersions = []string{"v1beta1"}
 		r.SetCRDStorageVersion("v1beta1")
-		r.ControllerReconcileVersion = "v1beta2" //nolint:staticcheck // still handling the deprecated behavior
+		// Reconcile the stored version. A controller that writes another
+		// version leaves managedFields entries at it, and the API server then
+		// calls this provider's conversion webhook on every server-side apply
+		// of a Bucket, at whatever version it is applied. Those applies fail
+		// while the provider is not running.
+		r.ControllerReconcileVersion = "v1beta1" //nolint:staticcheck // still handling the deprecated behavior
+		r.TerraformConversions = append(r.TerraformConversions, retentionPeriodConverter{})
 		r.Conversions = append([]conversion.Conversion{
 			conversion.NewIdentityConversionExpandPaths("*", "*", conversion.DefaultPathPrefixes(), "retentionPolicy.retentionPeriod"),
 			conversion.NewIdentityConversionExpandPaths("*", "*", conversion.DefaultPathPrefixes(), "retentionPolicy.retentionPeriod"),
@@ -134,14 +140,74 @@ func (c *plainNumberToString) ConvertPaved(src, target *fieldpath.Paved) (bool, 
 	if err != nil {
 		return false, errors.Wrapf(err, "cannot get %q", c.fieldPath)
 	}
-	var s string
-	switch n := v.(type) {
-	case float64:
-		s = strconv.FormatFloat(n, 'f', -1, 64)
-	case int64:
-		s = strconv.FormatInt(n, 10)
-	default:
-		return false, errors.Errorf("%q: expected a number, got %T", c.fieldPath, v)
+	s, err := plainNumber(v)
+	if err != nil {
+		return false, errors.Wrapf(err, "%q", c.fieldPath)
 	}
 	return true, errors.Wrapf(target.SetValue(c.fieldPath, s), "cannot set %q", c.fieldPath)
+}
+
+// plainNumber formats a number exactly, without exponent notation.
+func plainNumber(v any) (string, error) {
+	switch n := v.(type) {
+	case float64:
+		return strconv.FormatFloat(n, 'f', -1, 64), nil
+	case int64:
+		return strconv.FormatInt(n, 10), nil
+	default:
+		return "", errors.Errorf("expected a number, got %T", v)
+	}
+}
+
+// retentionPeriodConverter converts retention_policy.retention_period between
+// v1beta1, which the controller reconciles and where it is a number, and the
+// Terraform schema, where it is a string.
+type retentionPeriodConverter struct{}
+
+// Convert implements config.TerraformConversion. It runs after the singleton
+// list conversion, so retention_policy is a list on the way to Terraform and
+// an object on the way back; both forms are accepted in either direction. A
+// value that already has the wanted type is left alone.
+func (retentionPeriodConverter) Convert(params map[string]any, _ *config.Resource, mode config.Mode) (map[string]any, error) {
+	var policies []any
+	switch p := params["retention_policy"].(type) {
+	case []any:
+		policies = p
+	case map[string]any:
+		policies = []any{p}
+	}
+	for _, p := range policies {
+		policy, ok := p.(map[string]any)
+		if !ok || policy["retention_period"] == nil {
+			continue
+		}
+		s, isString := policy["retention_period"].(string)
+		switch mode {
+		case config.ToTerraform:
+			if isString {
+				continue
+			}
+			n, err := plainNumber(policy["retention_period"])
+			if err != nil {
+				return nil, errors.Wrap(err, "retention_policy.retention_period")
+			}
+			policy["retention_period"] = n
+		case config.FromTerraform:
+			if !isString {
+				continue
+			}
+			if s == "" {
+				delete(policy, "retention_period")
+				continue
+			}
+			n, err := strconv.ParseFloat(s, 64)
+			if err != nil {
+				return nil, errors.Wrap(err, "retention_policy.retention_period")
+			}
+			policy["retention_period"] = n
+		default:
+			return nil, errors.Errorf("unsupported mode %d", mode)
+		}
+	}
+	return params, nil
 }

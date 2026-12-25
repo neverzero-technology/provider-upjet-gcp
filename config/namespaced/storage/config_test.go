@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/fieldpath"
+	"github.com/crossplane/upjet/v2/pkg/config"
 	"github.com/crossplane/upjet/v2/pkg/config/conversion"
 	"github.com/google/go-cmp/cmp"
 )
@@ -79,5 +80,64 @@ func TestRetentionPeriodConversions(t *testing.T) {
 				t.Errorf("%s\n-want, +got:\n%s", tc.reason, diff)
 			}
 		})
+	}
+}
+
+func TestRetentionPeriodConverter(t *testing.T) {
+	object := func(period any) map[string]any {
+		return map[string]any{"retention_policy": map[string]any{"is_locked": false, "retention_period": period}}
+	}
+	list := func(period any) map[string]any {
+		return map[string]any{"retention_policy": []any{map[string]any{"is_locked": false, "retention_period": period}}}
+	}
+	cases := map[string]struct {
+		reason string
+		mode   config.Mode
+		in     map[string]any
+		want   map[string]any
+	}{
+		"ToTerraform": {
+			reason: "400 days in seconds reaches Terraform as a whole number, never in exponent form",
+			mode:   config.ToTerraform, in: list(float64(34560000)), want: list("34560000"),
+		},
+		"ToTerraformInt64": {
+			reason: "an int64 period converts exactly",
+			mode:   config.ToTerraform, in: object(int64(315360000)), want: object("315360000"),
+		},
+		"ToTerraformAlreadyString": {
+			reason: "a value already in Terraform's type is left alone",
+			mode:   config.ToTerraform, in: list("34560000"), want: list("34560000"),
+		},
+		"FromTerraform": {
+			reason: "Terraform's string becomes the number v1beta1 holds",
+			mode:   config.FromTerraform, in: object("34560000"), want: object(float64(34560000)),
+		},
+		"FromTerraformEmpty": {
+			reason: "an empty period is absent, not zero",
+			mode:   config.FromTerraform, in: object(""),
+			want: map[string]any{"retention_policy": map[string]any{"is_locked": false}},
+		},
+		"NoPolicy": {
+			reason: "a Bucket with no retention policy is unchanged",
+			mode:   config.ToTerraform, in: map[string]any{"location": "EU"}, want: map[string]any{"location": "EU"},
+		},
+		"EmptyList": {
+			reason: "an empty policy list from the state is unchanged",
+			mode:   config.FromTerraform, in: map[string]any{"retention_policy": []any{}}, want: map[string]any{"retention_policy": []any{}},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := retentionPeriodConverter{}.Convert(tc.in, nil, tc.mode)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.reason, err)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("%s\n-want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+	if _, err := (retentionPeriodConverter{}).Convert(object("ten"), nil, config.FromTerraform); err == nil {
+		t.Error("a period that is not a number was accepted")
 	}
 }
